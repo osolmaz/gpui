@@ -1,0 +1,1 @@
+gpui_platform_web: Resolve Option and Alt shortcut keys from `KeyboardEvent.code` when the browser reports composed or dead characters, so macOS Option shortcuts and non-ASCII AltGr shortcuts match GPUI keybindings.

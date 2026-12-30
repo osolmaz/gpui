@@ -9,7 +9,7 @@ use gpui::{
 };
 use wasm_bindgen::prelude::*;
 
-use crate::event_translation::{keystroke_modifiers, wheel_scroll_delta};
+use crate::event_translation::{dom_key_and_modifiers, wheel_scroll_delta};
 use crate::ime_mirror::ImeMirror;
 use crate::window::WebWindowInner;
 
@@ -701,7 +701,8 @@ impl WebWindowInner {
                 }));
             }
 
-            let key = dom_key_to_gpui_key(&event);
+            let (key, effective_modifiers) =
+                dom_key_and_modifiers(&event.key(), &event.code(), modifiers, this.is_mac);
 
             if is_modifier_only_key(&key) {
                 return;
@@ -725,7 +726,7 @@ impl WebWindowInner {
             }
 
             let keystroke = Keystroke {
-                modifiers: keystroke_modifiers(&key, modifiers),
+                modifiers: effective_modifiers,
                 key,
                 key_char: key_char.clone(),
             };
@@ -780,7 +781,8 @@ impl WebWindowInner {
                 }));
             }
 
-            let key = dom_key_to_gpui_key(&event);
+            let (key, effective_modifiers) =
+                dom_key_and_modifiers(&event.key(), &event.code(), modifiers, this.is_mac);
 
             if is_modifier_only_key(&key) {
                 return;
@@ -789,7 +791,7 @@ impl WebWindowInner {
             let key_char = compute_key_char(&event, &key, &modifiers);
 
             let keystroke = Keystroke {
-                modifiers: keystroke_modifiers(&key, modifiers),
+                modifiers: effective_modifiers,
                 key,
                 key_char,
             };
@@ -1194,42 +1196,6 @@ impl WebWindowInner {
                 |callback| callback(true),
             );
         })
-    }
-}
-
-fn dom_key_to_gpui_key(event: &web_sys::KeyboardEvent) -> String {
-    let key = event.key();
-    match key.as_str() {
-        "Enter" => "enter".to_string(),
-        "Backspace" => "backspace".to_string(),
-        "Tab" => "tab".to_string(),
-        "Escape" => "escape".to_string(),
-        "Delete" => "delete".to_string(),
-        " " => "space".to_string(),
-        "ArrowLeft" => "left".to_string(),
-        "ArrowRight" => "right".to_string(),
-        "ArrowUp" => "up".to_string(),
-        "ArrowDown" => "down".to_string(),
-        "Home" => "home".to_string(),
-        "End" => "end".to_string(),
-        "PageUp" => "pageup".to_string(),
-        "PageDown" => "pagedown".to_string(),
-        "Insert" => "insert".to_string(),
-        "Control" => "control".to_string(),
-        "Alt" => "alt".to_string(),
-        "Shift" => "shift".to_string(),
-        "Meta" => "platform".to_string(),
-        "CapsLock" => "capslock".to_string(),
-        other => {
-            if let Some(rest) = other.strip_prefix('F') {
-                if let Ok(number) = rest.parse::<u8>() {
-                    if (1..=35).contains(&number) {
-                        return format!("f{number}");
-                    }
-                }
-            }
-            other.to_lowercase()
-        }
     }
 }
 
