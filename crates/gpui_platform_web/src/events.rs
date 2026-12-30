@@ -725,7 +725,8 @@ impl WebWindowInner {
                 }));
             }
 
-            let key = dom_key_to_gpui_key(&event);
+            let (key, effective_modifiers) =
+                dom_key_and_modifiers(&event.key(), &event.code(), modifiers, this.is_mac);
 
             if is_modifier_only_key(&key) {
                 return;
@@ -749,7 +750,7 @@ impl WebWindowInner {
             }
 
             let keystroke = Keystroke {
-                modifiers: keystroke_modifiers(&key, modifiers),
+                modifiers: effective_modifiers,
                 key,
                 key_char: key_char.clone(),
             };
@@ -804,7 +805,8 @@ impl WebWindowInner {
                 }));
             }
 
-            let key = dom_key_to_gpui_key(&event);
+            let (key, effective_modifiers) =
+                dom_key_and_modifiers(&event.key(), &event.code(), modifiers, this.is_mac);
 
             if is_modifier_only_key(&key) {
                 return;
@@ -813,7 +815,7 @@ impl WebWindowInner {
             let key_char = compute_key_char(&event, &key, &modifiers);
 
             let keystroke = Keystroke {
-                modifiers: keystroke_modifiers(&key, modifiers),
+                modifiers: effective_modifiers,
                 key,
                 key_char,
             };
@@ -1226,40 +1228,100 @@ impl WebWindowInner {
     }
 }
 
-fn dom_key_to_gpui_key(event: &web_sys::KeyboardEvent) -> String {
-    let key = event.key();
-    match key.as_str() {
-        "Enter" => "enter".to_string(),
-        "Backspace" => "backspace".to_string(),
-        "Tab" => "tab".to_string(),
-        "Escape" => "escape".to_string(),
-        "Delete" => "delete".to_string(),
-        " " => "space".to_string(),
-        "ArrowLeft" => "left".to_string(),
-        "ArrowRight" => "right".to_string(),
-        "ArrowUp" => "up".to_string(),
-        "ArrowDown" => "down".to_string(),
-        "Home" => "home".to_string(),
-        "End" => "end".to_string(),
-        "PageUp" => "pageup".to_string(),
-        "PageDown" => "pagedown".to_string(),
-        "Insert" => "insert".to_string(),
-        "Control" => "control".to_string(),
-        "Alt" => "alt".to_string(),
-        "Shift" => "shift".to_string(),
-        "Meta" => "platform".to_string(),
-        "CapsLock" => "capslock".to_string(),
-        other => {
-            if let Some(rest) = other.strip_prefix('F') {
-                if let Ok(number) = rest.parse::<u8>() {
-                    if (1..=35).contains(&number) {
-                        return format!("f{number}");
-                    }
-                }
-            }
-            other.to_lowercase()
-        }
+/// Maps a DOM `KeyboardEvent`'s `key`, `code`, and raw `modifiers` to GPUI's
+/// key name and effective modifiers.
+///
+/// On macOS, holding Option (`alt`) rewrites `event.key()` to composed symbols
+/// or `"Dead"` (for example, `Cmd+Option+Shift+X` reports `"˛"` and
+/// `Cmd+Option+M` reports `"µ"`), so `alt` bindings never match `event.key()`.
+/// When `alt` is held on macOS, or when `alt` produces `"Dead"` or a non-ASCII
+/// composed key on other platforms, recover the base key from `event.code()`
+/// and keep `modifiers.shift` because the physical key has not absorbed Shift.
+fn dom_key_and_modifiers(
+    raw_key: &str,
+    code: &str,
+    modifiers: Modifiers,
+    is_mac: bool,
+) -> (String, Modifiers) {
+    if let Some(named) = named_dom_key(raw_key) {
+        return (named, modifiers);
     }
+
+    if modifiers.alt
+        && (is_mac || raw_key == "Dead" || !raw_key.is_ascii())
+        && let Some(physical) = key_from_code(code)
+    {
+        return (physical, modifiers);
+    }
+
+    let key = raw_key.to_lowercase();
+    let modifiers = keystroke_modifiers(&key, modifiers);
+    (key, modifiers)
+}
+
+fn named_dom_key(raw_key: &str) -> Option<String> {
+    let named = match raw_key {
+        "Enter" => "enter",
+        "Backspace" => "backspace",
+        "Tab" => "tab",
+        "Escape" => "escape",
+        "Delete" => "delete",
+        " " => "space",
+        "ArrowLeft" => "left",
+        "ArrowRight" => "right",
+        "ArrowUp" => "up",
+        "ArrowDown" => "down",
+        "Home" => "home",
+        "End" => "end",
+        "PageUp" => "pageup",
+        "PageDown" => "pagedown",
+        "Insert" => "insert",
+        "Control" => "control",
+        "Alt" => "alt",
+        "Shift" => "shift",
+        "Meta" => "platform",
+        "CapsLock" => "capslock",
+        other => {
+            if let Some(rest) = other.strip_prefix('F')
+                && let Ok(number) = rest.parse::<u8>()
+                && (1..=35).contains(&number)
+            {
+                return Some(format!("f{number}"));
+            }
+            return None;
+        }
+    };
+    Some(named.to_string())
+}
+
+fn key_from_code(code: &str) -> Option<String> {
+    if let Some(letter) = code.strip_prefix("Key")
+        && letter.len() == 1
+        && letter.as_bytes()[0].is_ascii_uppercase()
+    {
+        return Some(letter.to_ascii_lowercase());
+    }
+    if let Some(digit) = code.strip_prefix("Digit")
+        && digit.len() == 1
+        && digit.as_bytes()[0].is_ascii_digit()
+    {
+        return Some(digit.to_string());
+    }
+    let symbol = match code {
+        "Slash" => "/",
+        "Minus" => "-",
+        "Equal" => "=",
+        "BracketLeft" => "[",
+        "BracketRight" => "]",
+        "Backslash" => "\\",
+        "Semicolon" => ";",
+        "Quote" => "'",
+        "Comma" => ",",
+        "Period" => ".",
+        "Backquote" => "`",
+        _ => return None,
+    };
+    Some(symbol.to_string())
 }
 
 fn dom_mouse_button_to_gpui(button: i16) -> MouseButton {
@@ -1512,6 +1574,113 @@ mod tests {
         assert_eq!(
             keystroke_modifiers("!", control_shift),
             Modifiers::control()
+        );
+    }
+
+    #[test]
+    fn mac_option_shortcuts_resolve_from_physical_code() {
+        let cmd_alt_shift = Modifiers {
+            platform: true,
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            dom_key_and_modifiers("˛", "KeyX", cmd_alt_shift, true),
+            ("x".to_string(), cmd_alt_shift)
+        );
+        assert_eq!(
+            dom_key_and_modifiers("Ç", "KeyC", cmd_alt_shift, true),
+            ("c".to_string(), cmd_alt_shift)
+        );
+        assert_eq!(
+            dom_key_and_modifiers("¸", "KeyZ", cmd_alt_shift, true),
+            ("z".to_string(), cmd_alt_shift)
+        );
+        assert_eq!(
+            dom_key_and_modifiers("Å", "KeyA", cmd_alt_shift, true),
+            ("a".to_string(), cmd_alt_shift)
+        );
+
+        let cmd_alt = Modifiers {
+            platform: true,
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            dom_key_and_modifiers("µ", "KeyM", cmd_alt, true),
+            ("m".to_string(), cmd_alt)
+        );
+        assert_eq!(
+            dom_key_and_modifiers("¡", "Digit1", cmd_alt, true),
+            ("1".to_string(), cmd_alt)
+        );
+        assert_eq!(
+            dom_key_and_modifiers("[", "Digit5", cmd_alt, true),
+            ("5".to_string(), cmd_alt)
+        );
+
+        let alt_shift = Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            dom_key_and_modifiers("ﬁ", "Digit5", alt_shift, true),
+            ("5".to_string(), alt_shift)
+        );
+
+        let alt = Modifiers::alt();
+        assert_eq!(
+            dom_key_and_modifiers("÷", "Slash", alt, true),
+            ("/".to_string(), alt)
+        );
+        assert_eq!(
+            dom_key_and_modifiers("Dead", "KeyE", alt, true),
+            ("e".to_string(), alt)
+        );
+        assert_eq!(
+            dom_key_and_modifiers("ArrowLeft", "ArrowLeft", alt_shift, true),
+            ("left".to_string(), alt_shift)
+        );
+        assert_eq!(
+            dom_key_and_modifiers("Alt", "AltLeft", alt, true),
+            ("alt".to_string(), alt)
+        );
+    }
+
+    #[test]
+    fn non_alt_and_non_mac_ascii_shortcuts_preserve_layout_key() {
+        let cmd = Modifiers::command();
+        assert_eq!(
+            dom_key_and_modifiers("z", "KeyY", cmd, true),
+            ("z".to_string(), cmd)
+        );
+
+        let ctrl_alt_shift = Modifiers {
+            control: true,
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            dom_key_and_modifiers("Z", "KeyY", ctrl_alt_shift, false),
+            ("z".to_string(), ctrl_alt_shift)
+        );
+
+        let ctrl_alt = Modifiers {
+            control: true,
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            dom_key_and_modifiers("µ", "KeyM", ctrl_alt, false),
+            ("m".to_string(), ctrl_alt)
+        );
+
+        assert_eq!(
+            dom_key_and_modifiers("!", "Digit1", Modifiers::shift(), false),
+            ("!".to_string(), Modifiers::none())
         );
     }
 }
