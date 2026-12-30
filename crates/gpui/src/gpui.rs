@@ -349,8 +349,8 @@ pub use window::{
     DispatchPhase, ElementId, FallbackPromptRenderer, FocusOutEvent, Focusable, Hitbox,
     HitboxBehavior, ManagedView, NativeView, PaintQuad, PendingInputStatus,
     PendingInputTimeoutStatus, Prompt, PromptHandle, PromptResponse, RenderablePromptHandle,
-    TooltipId, Window, WindowControlArea, WindowHandle, WindowId, fallback_prompt_renderer, fill,
-    outline, quad,
+    TooltipId, ViewCopy, Window, WindowControlArea, WindowHandle, WindowId,
+    fallback_prompt_renderer, fill, outline, quad,
 };
 
 pub use window_context::WindowContext;

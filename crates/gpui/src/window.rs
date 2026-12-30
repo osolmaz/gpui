@@ -15,6 +15,7 @@ pub(crate) use focus::FocusGeneration;
 pub use focus::{FocusOutEvent, Focusable};
 pub use native_view::NativeView;
 pub use prompts::*;
+pub use replay::ViewCopy;
 #[cfg(debug_assertions)]
 pub use style::DebugBelow;
 
@@ -766,6 +767,7 @@ pub(crate) struct DeferredDraw {
     current_view: EntityId,
     priority: usize,
     parent_node: DispatchNodeId,
+    deferred_in: FrameRecordId,
     element_id_stack: ElementIdStack,
     text_style_stack: Vec<TextStyleRefinement>,
     content_mask: Option<ContentMask<Pixels>>,
@@ -4397,7 +4399,14 @@ impl Window {
                 let draw_id = self.rendered_frame.active_deferred_draws[index];
                 let element = self.rendered_frame.deferred_draws[draw_id].element.take();
                 if let Some(mut element) = element {
-                    let (parent_node, current_view, rem_size, absolute_offset, content_mask) = {
+                    let (
+                        parent_node,
+                        deferred_in,
+                        current_view,
+                        rem_size,
+                        absolute_offset,
+                        content_mask,
+                    ) = {
                         let deferred_draw = &self.rendered_frame.deferred_draws[draw_id];
                         self.element_id_stack
                             .clone_from(&deferred_draw.element_id_stack);
@@ -4405,6 +4414,7 @@ impl Window {
                             .clone_from(&deferred_draw.text_style_stack);
                         (
                             deferred_draw.parent_node,
+                            deferred_draw.deferred_in,
                             deferred_draw.current_view,
                             deferred_draw.rem_size,
                             deferred_draw.absolute_offset,
@@ -4415,7 +4425,10 @@ impl Window {
                         .dispatch_tree
                         .set_active_node(parent_node);
                     let layout_start = self.text_system.layout_index();
-                    let record_id = self.rendered_frame.records.begin_standalone_prepaint();
+                    let record_id = self
+                        .rendered_frame
+                        .records
+                        .begin_standalone_prepaint(deferred_in);
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                         self.with_rendered_view(current_view, |window| {
                             window.with_rem_size(Some(rem_size), |window| {
@@ -5089,6 +5102,7 @@ impl Window {
         let draw_id = self.rendered_frame.deferred_draws.insert(DeferredDraw {
             current_view: self.current_view(),
             parent_node,
+            deferred_in: self.rendered_frame.records.current_id(),
             element_id_stack: self.element_id_stack.clone(),
             text_style_stack: self.text_style_stack.clone(),
             content_mask,
@@ -8597,6 +8611,8 @@ pub enum ElementId {
     NamedChild(Arc<ElementId>, SharedString),
     /// A byte array ID (used for text-anchors)
     OpaqueId([u8; 20]),
+    /// Separates the contents of a second or later cached copy of a view from those of the first.
+    ViewCopy(ViewCopy),
 }
 
 impl ElementId {
@@ -8619,6 +8635,7 @@ impl Display for ElementId {
             ElementId::CodeLocation(location) => write!(f, "{}", location)?,
             ElementId::NamedChild(id, name) => write!(f, "{}-{}", id, name)?,
             ElementId::OpaqueId(opaque_id) => write!(f, "{:x?}", opaque_id)?,
+            ElementId::ViewCopy(copy) => write!(f, "view-copy-{copy}")?,
         }
 
         Ok(())
@@ -13286,6 +13303,286 @@ mod tests {
             cx.update(|window, _| window.rendered_frame.scene.quads[0].background),
             crate::red().into()
         );
+    }
+
+    /// Draws `leaf` in every wrapper, cached or not.
+    fn copies_of(
+        leaf: &crate::Entity<FnView>,
+        cached: bool,
+        wrappers: impl IntoIterator<Item = crate::Div>,
+    ) -> crate::AnyElement {
+        div()
+            .children(wrappers.into_iter().map(|wrapper| {
+                wrapper.child(if cached {
+                    cached_box(leaf, 20.)
+                } else {
+                    div().size(px(20.)).child(leaf.clone()).into_any_element()
+                })
+            }))
+            .into_any_element()
+    }
+
+    // Regression test for #1189.
+    #[gpui::test]
+    fn copies_of_a_cached_view_draw_like_uncached_ones(cx: &mut TestAppContext) {
+        let draw = |cached: bool, cx: &mut TestAppContext| {
+            let clicks = Rc::new(Cell::new(0));
+            let renders = Rc::new(Cell::new(0));
+            let opacities = Rc::new(RefCell::new(Vec::new()));
+            let (root, ref mut cx) = cx.add_window_view({
+                let (clicks, renders, opacities) =
+                    (clicks.clone(), renders.clone(), opacities.clone());
+                move |_, cx| {
+                    let leaf = fn_view(cx, move |_, _| {
+                        renders.set(renders.get() + 1);
+                        let clicks = clicks.clone();
+                        div()
+                            .size_full()
+                            .bg(crate::red())
+                            .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                clicks.set(clicks.get() + 1)
+                            })
+                            .into_any_element()
+                    });
+                    FnView(Box::new(move |_, _| {
+                        let opacities = opacities.borrow();
+                        copies_of(
+                            &leaf,
+                            cached,
+                            opacities.iter().map(|&opacity| div().opacity(opacity)),
+                        )
+                    }))
+                }
+            });
+
+            let mut frames = Vec::new();
+            for next_opacities in [
+                &[0.5, 0.2][..],
+                &[0.5, 0.2],
+                &[0.5, 0.2, 0.7],
+                &[0.5, 0.2, 0.7],
+                &[0.2, 0.7],
+                &[0.2],
+                &[0.2, 0.7],
+            ] {
+                *opacities.borrow_mut() = next_opacities.to_vec();
+                let renders_before = renders.get();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_frame();
+                let rendered = renders.get() - renders_before;
+
+                let clicks_per_copy = (0..3)
+                    .map(|ix| {
+                        clicks.set(0);
+                        let position = point(px(10.), px(10. + 20. * ix as f32));
+                        cx.simulate_click(position, crate::Modifiers::none());
+                        clicks.get()
+                    })
+                    .collect::<Vec<_>>();
+                let quads = cx.update(|window, _| {
+                    let _ = window.rendered_frame.oracle_snapshot();
+                    let quads = window.rendered_frame.scene.quads.iter();
+                    quads
+                        .map(|quad| (quad.bounds, quad.background))
+                        .collect::<Vec<_>>()
+                });
+                assert_eq!(quads.len(), next_opacities.len());
+                frames.push(((quads, clicks_per_copy), rendered));
+            }
+            frames.into_iter().unzip::<_, _, Vec<_>, Vec<_>>()
+        };
+
+        let (uncached, _) = draw(false, cx);
+        let (cached, renders) = draw(true, cx);
+        assert_eq!(cached, uncached);
+        assert_eq!(
+            [renders[1], renders[2], renders[3]],
+            [0, 1, 0],
+            "unchanged copies are reused"
+        );
+    }
+
+    #[gpui::test]
+    fn overlapping_copies_of_a_cached_view_keep_their_nested_views_apart(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let clip = Rc::new(Cell::new(50.));
+        let (root, ref mut cx) = cx.add_window_view({
+            let (clicks, clip) = (clicks.clone(), clip.clone());
+            move |_, cx| {
+                let leaf = fn_view(cx, move |_, _| {
+                    let clicks = clicks.clone();
+                    div()
+                        .size_full()
+                        .bg(crate::red())
+                        .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                            clicks.set(clicks.get() + 1)
+                        })
+                        .into_any_element()
+                });
+                let panel = fn_view(cx, move |_, _| {
+                    div()
+                        .size_full()
+                        .overflow_hidden()
+                        .child(cached_box(&leaf, 20.))
+                        .into_any_element()
+                });
+                FnView(Box::new(move |_, _| {
+                    let clipped = |size: f32| {
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size(px(size))
+                            .overflow_hidden()
+                    };
+                    // Changing the clip redraws only one panel. The leaf inside it still has the
+                    // same bounds and mask as the one in the reused panel.
+                    copies_of(&panel, true, [clipped(50.), clipped(clip.get())])
+                }))
+            }
+        });
+
+        for next_clip in [50., 50., 60., 60., 50.] {
+            clip.set(next_clip);
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_frame();
+            clicks.set(0);
+            cx.simulate_click(point(px(10.), px(10.)), crate::Modifiers::none());
+            assert_eq!(clicks.get(), 2, "each copy handles the click once");
+            cx.update(|window, _| {
+                assert_eq!(window.rendered_frame.scene.quads.len(), 2);
+                let _ = window.rendered_frame.oracle_snapshot();
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn nested_views_stay_apart_when_only_some_copies_are_cached(cx: &mut TestAppContext) {
+        #[derive(Clone, Copy, Debug)]
+        enum Mount {
+            Cached,
+            Uncached,
+        }
+        use Mount::{Cached, Uncached};
+
+        for deferred in [false, true] {
+            let clicks = Rc::new(Cell::new(0));
+            let keys = Rc::new(RefCell::new(Vec::new()));
+            let mounts = Rc::new(RefCell::new(Vec::new()));
+            let (root, ref mut cx) = cx.add_window_view({
+                let (clicks, keys, mounts) = (clicks.clone(), keys.clone(), mounts.clone());
+                move |window, cx| {
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    let leaf = fn_view(cx, move |_, _| {
+                        let clicks = clicks.clone();
+                        div()
+                            .size_full()
+                            .track_focus(&focus)
+                            .bg(crate::red())
+                            .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                clicks.set(clicks.get() + 1)
+                            })
+                            .into_any_element()
+                    });
+                    let panel = fn_view(cx, move |_, _| {
+                        let leaf = cached_box(&leaf, 20.);
+                        let content = if deferred {
+                            crate::deferred(leaf).into_any_element()
+                        } else {
+                            leaf
+                        };
+                        div().size(px(20.)).child(content).into_any_element()
+                    });
+                    FnView(Box::new(move |_, _| {
+                        let mounts = mounts.borrow().clone();
+                        div()
+                            .children(mounts.into_iter().enumerate().map(|(ix, mount)| {
+                                let keys = keys.clone();
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size(px(20.))
+                                    .on_key_down(move |_, _, _| keys.borrow_mut().push(ix))
+                                    .child(match mount {
+                                        Cached => cached_box(&panel, 20.),
+                                        Uncached => panel.clone().into_any_element(),
+                                    })
+                            }))
+                            .into_any_element()
+                    }))
+                }
+            });
+
+            for next_mounts in [
+                &[Cached][..],
+                &[Uncached, Cached],
+                &[Cached, Uncached],
+                &[Cached, Uncached],
+                &[Cached],
+                &[Cached],
+                &[Cached, Uncached, Cached],
+                &[Uncached, Cached],
+                &[Uncached],
+                &[Cached],
+            ] {
+                *mounts.borrow_mut() = next_mounts.to_vec();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_frame();
+                cx.update(|window, _| {
+                    let _ = window.rendered_frame.oracle_snapshot();
+                    assert_eq!(window.rendered_frame.scene.quads.len(), next_mounts.len());
+                });
+
+                clicks.set(0);
+                cx.simulate_click(point(px(10.), px(10.)), crate::Modifiers::none());
+                assert_eq!(clicks.get(), next_mounts.len());
+
+                keys.borrow_mut().clear();
+                cx.simulate_keystrokes("a");
+                assert_eq!(
+                    keys.borrow().len(),
+                    1,
+                    "{next_mounts:?}, deferred: {deferred}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn removing_a_copy_of_a_cached_view_keeps_the_state_of_the_others(cx: &mut TestAppContext) {
+        let states_created = Rc::new(Cell::new(0));
+        let copies = Rc::new(Cell::new(2));
+        let leaf_holder: Rc<RefCell<Option<crate::Entity<FnView>>>> = Rc::default();
+        let (root, ref mut cx) = cx.add_window_view({
+            let (states_created, copies, leaf_holder) =
+                (states_created.clone(), copies.clone(), leaf_holder.clone());
+            move |_, cx| {
+                let leaf = fn_view(cx, move |window, cx| {
+                    let states_created = states_created.clone();
+                    let _ = window.use_keyed_state("state", cx, |_, _| {
+                        states_created.set(states_created.get() + 1);
+                    });
+                    div().size_full().into_any_element()
+                });
+                *leaf_holder.borrow_mut() = Some(leaf.clone());
+                FnView(Box::new(move |_, _| {
+                    copies_of(&leaf, true, (0..copies.get()).map(|_| div()))
+                }))
+            }
+        });
+        cx.run_frame();
+        assert_eq!(states_created.get(), 2, "each copy has its own state");
+
+        copies.set(1);
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_frame();
+
+        let leaf = leaf_holder.borrow().clone().unwrap();
+        leaf.update(cx, |_, cx| cx.notify());
+        cx.run_frame();
+        assert_eq!(states_created.get(), 2);
     }
 
     #[gpui::test]
