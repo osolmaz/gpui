@@ -4317,6 +4317,9 @@ mod tests {
                     )
                 };
                 let before = cx.update(snapshot).unwrap();
+                // The snapshot shows the window during an update, so its move and
+                // resize are reported afterwards. Don't observe those.
+                cx.foreground_executor().spawn(async {}).await;
                 let observations = observe_bounds(cx, |window| {
                     window.bounds().to_device_pixels(window.scale_factor())
                 });

@@ -248,6 +248,26 @@ impl TestWindow {
         }
     }
 
+    pub(crate) fn simulate_move(&self, origin: Point<Pixels>) {
+        let callback = {
+            let mut state = self.0.lock();
+            state.bounds.origin = origin;
+            state.moved_callback.take()
+        };
+        if let Some(mut callback) = callback {
+            callback();
+            self.0.lock().moved_callback = Some(callback);
+        }
+    }
+
+    pub(crate) fn simulate_button_layout_change(&self) {
+        let callback = self.0.lock().button_layout_changed_callback.take();
+        if let Some(mut callback) = callback {
+            callback();
+            self.0.lock().button_layout_changed_callback = Some(callback);
+        }
+    }
+
     pub(crate) fn simulate_insets_change(&self, insets: WindowInsets) {
         let callback = {
             let mut state = self.0.lock();

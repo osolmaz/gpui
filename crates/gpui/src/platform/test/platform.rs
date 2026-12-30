@@ -63,6 +63,7 @@ pub struct TestPlatform {
     weak: Weak<Self>,
     pub(crate) open_urls_callback: Cell<Option<Box<dyn FnMut(Vec<String>)>>>,
     pub(crate) reopen_callback: Cell<Option<Box<dyn FnMut()>>>,
+    pub(crate) app_menu_action_callback: Cell<Option<Box<dyn FnMut(&dyn crate::Action)>>>,
     pub(crate) app_lifecycle_callback: RefCell<Option<Box<dyn FnMut(AppLifecyclePhase)>>>,
     pub(crate) memory_warning_callback: RefCell<Option<Box<dyn FnMut()>>>,
 }
@@ -143,6 +144,7 @@ impl TestPlatform {
             headless_renderer_factory,
             open_urls_callback: Default::default(),
             reopen_callback: Default::default(),
+            app_menu_action_callback: Default::default(),
             app_lifecycle_callback: Default::default(),
             memory_warning_callback: Default::default(),
         })
@@ -370,6 +372,10 @@ impl Platform for TestPlatform {
 
     fn on_displays_changed(&self, callback: Box<dyn FnMut()>) {
         *self.displays_changed_callback.borrow_mut() = Some(callback);
+    }
+
+    fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn crate::Action)>) {
+        self.app_menu_action_callback.set(Some(callback));
     }
 
     fn on_validate_app_menu_command(

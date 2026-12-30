@@ -55,6 +55,7 @@ pub(super) struct TestWindowState {
     virtual_keyboard_requests: usize,
     virtual_keyboard_dismissals: usize,
     moved_callback: Option<Box<dyn FnMut()>>,
+    button_layout_changed_callback: Option<Box<dyn FnMut()>>,
     display_changed_callback: Option<Box<dyn FnMut()>>,
     appearance_change_callback: Option<Box<dyn FnMut()>>,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
@@ -187,6 +188,7 @@ impl TestWindow {
             virtual_keyboard_requests: 0,
             virtual_keyboard_dismissals: 0,
             moved_callback: None,
+            button_layout_changed_callback: None,
             display_changed_callback: None,
             appearance_change_callback: None,
             attached_native_views: Rc::new(Cell::new(0)),
@@ -674,6 +676,10 @@ impl PlatformWindow for TestWindow {
 
     fn on_display_changed(&self, callback: Box<dyn FnMut()>) {
         self.0.lock().display_changed_callback = Some(callback)
+    }
+
+    fn on_button_layout_changed(&self, callback: Box<dyn FnMut()>) {
+        self.0.lock().button_layout_changed_callback = Some(callback)
     }
 
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>) {

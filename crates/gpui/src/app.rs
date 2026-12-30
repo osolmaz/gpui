@@ -1210,17 +1210,10 @@ impl App {
                 .retain(move |callback| (callback)(cx));
         }));
 
-        platform.on_app_lifecycle(Box::new({
-            let app = Rc::downgrade(&app);
-            move |phase| {
-                if let Some(app) = app.upgrade() {
-                    app.update(|cx| {
-                        cx.app_lifecycle_observers
-                            .clone()
-                            .retain(|callback| callback(phase, cx));
-                    });
-                }
-            }
+        platform.on_app_lifecycle(AppCell::event_callback(Rc::downgrade(&app), |phase, cx| {
+            cx.app_lifecycle_observers
+                .clone()
+                .retain(|callback| callback(phase, cx));
         }));
 
         platform.on_memory_warning(app.callback(|cx| {
@@ -2195,17 +2188,12 @@ impl App {
     /// Registers the handler invoked when the user activates a system
     /// notification, either by clicking its body or one of its action
     /// buttons. Subsequent registrations replace the handler.
-    pub fn on_system_notification_response<F>(&self, mut callback: F)
+    pub fn on_system_notification_response<F>(&self, callback: F)
     where
         F: 'static + FnMut(SystemNotificationResponse, &mut App),
     {
-        let this = self.this.clone();
         self.platform
-            .on_system_notification_response(Box::new(move |response| {
-                if let Some(app) = this.upgrade() {
-                    app.update(|cx| callback(response, cx));
-                }
-            }));
+            .on_system_notification_response(AppCell::event_callback(self.this.clone(), callback));
     }
 
     /// Returns the full pathname of the current app bundle.
@@ -2756,7 +2744,8 @@ impl App {
             let callback = self.missing_glyph_callback.clone();
             self.spawn(async move |cx| {
                 while let Ok(missing_glyphs) = receiver.recv().await {
-                    cx.update(|cx| callback.invoke(&missing_glyphs, cx));
+                    let callback = callback.clone();
+                    cx.update_or_defer(move |cx| callback.invoke(&missing_glyphs, cx));
                 }
             })
             .detach();
@@ -4357,6 +4346,21 @@ mod test {
             .unwrap()
             .expect("restart was not requested");
         assert_eq!(restart_arguments, arguments);
+    }
+
+    #[gpui::test]
+    fn missing_glyphs_reported_as_the_app_is_released_are_skipped(cx: &mut TestAppContext) {
+        let platform = crate::platform::TestPlatform::new(cx.foreground_executor().clone());
+        let app = crate::Application::with_platform(platform).run_embedded(|_| {});
+        app.update(|cx| {
+            cx.on_missing_glyphs(|_, _| panic!("the app was released"))
+                .detach();
+        });
+        cx.run_until_parked();
+        app.text_system()
+            .report_missing_glyphs_in_test(vec![missing_glyph("late")]);
+        drop(app);
+        cx.run_until_parked();
     }
 
     fn missing_glyph(grapheme: &'static str) -> MissingGlyph {

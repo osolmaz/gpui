@@ -1492,4 +1492,272 @@ mod tests {
         let response = receiver.await.unwrap().unwrap();
         assert_eq!(response, None);
     }
+
+    #[gpui::test]
+    fn on_drop_guards_dropped_during_an_update_run_after_it(cx: &mut TestAppContext) {
+        let entity = cx.new(|_| 0);
+        let async_app = cx.to_async();
+
+        entity.update(cx, |_, cx| {
+            drop(cx.on_drop(|count, _| *count += 1));
+            drop(async_app.on_drop(&cx.weak_entity(), |count, _| *count += 10));
+        });
+        assert_eq!(entity.read_with(cx, |count, _| *count), 0);
+        cx.run_until_parked();
+        assert_eq!(entity.read_with(cx, |count, _| *count), 11);
+
+        drop(async_app.on_drop(&entity.downgrade(), |count, _| *count += 100));
+        assert_eq!(entity.read_with(cx, |count, _| *count), 111);
+    }
+
+    #[gpui::test]
+    fn on_drop_guards_survive_a_panicking_update(cx: &mut TestAppContext) {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let entity = cx.new(|_| 0);
+        let async_app = cx.to_async();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            async_app.update(|_| {
+                let _guard = async_app.on_drop(&entity.downgrade(), |count, _| *count += 1);
+                panic!("panic during an update");
+            })
+        }));
+        assert!(result.is_err());
+        cx.run_until_parked();
+        assert_eq!(entity.read_with(cx, |count, _| *count), 1);
+    }
+
+    #[gpui::test]
+    fn on_drop_guards_dropped_while_quitting_are_skipped(cx: &mut TestAppContext) {
+        let entity = cx.new(|_| 0);
+        let dropped = Rc::new(Cell::new(false));
+        cx.update(|cx| {
+            let async_app = cx.to_async();
+            let mut guard = Some(async_app.on_drop(&entity.downgrade(), |count, _| *count += 1));
+            let dropped = dropped.clone();
+            cx.on_app_quit(move |_| {
+                let guard = guard.take();
+                let dropped = dropped.clone();
+                async move {
+                    drop(guard);
+                    dropped.set(true);
+                }
+            })
+            .detach();
+        });
+        cx.quit();
+        cx.run_until_parked();
+        assert!(dropped.get());
+        assert_eq!(entity.read_with(cx, |count, _| *count), 0);
+
+        // A later update doesn't bring the skipped one back.
+        drop(
+            cx.to_async()
+                .on_drop(&entity.downgrade(), |count, _| *count += 10),
+        );
+        assert_eq!(entity.read_with(cx, |count, _| *count), 10);
+    }
+
+    #[gpui::test]
+    fn platform_events_during_an_update_are_delivered_after_it_in_order(cx: &mut TestAppContext) {
+        use crate::AppLifecyclePhase;
+
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _subscriptions = cx.update(|cx| {
+            cx.on_system_notification_response({
+                let events = events.clone();
+                move |response, _| events.borrow_mut().push(response.tag.to_string())
+            });
+            [
+                cx.on_app_lifecycle({
+                    let events = events.clone();
+                    move |phase, _| events.borrow_mut().push(format!("{phase:?}"))
+                }),
+                cx.on_memory_warning({
+                    let events = events.clone();
+                    move |_| events.borrow_mut().push("memory warning".into())
+                }),
+            ]
+        });
+        let platform = cx.test_platform.clone();
+        let mut lifecycle = platform.app_lifecycle_callback.take().unwrap();
+        let mut memory_warning = platform.memory_warning_callback.take().unwrap();
+
+        cx.update(|_| {
+            lifecycle(AppLifecyclePhase::Inactive);
+            platform.simulate_system_notification_response(SystemNotificationResponse {
+                tag: "notification".into(),
+                action_id: None,
+            });
+            lifecycle(AppLifecyclePhase::Background);
+        });
+        assert!(events.borrow().is_empty());
+
+        // The app is free again, but the earlier events are still queued.
+        memory_warning();
+        assert_eq!(
+            events.take(),
+            ["Inactive", "notification", "Background", "memory warning"]
+        );
+        cx.run_until_parked();
+        assert!(events.borrow().is_empty());
+
+        lifecycle(AppLifecyclePhase::Foreground);
+        assert_eq!(events.take(), ["Foreground"]);
+
+        cx.update(|_| lifecycle(AppLifecyclePhase::Active));
+        cx.run_until_parked();
+        assert_eq!(events.take(), ["Active"]);
+    }
+
+    #[gpui::test]
+    fn window_moving_to_another_display_during_an_update_is_reported(cx: &mut TestAppContext) {
+        use crate::{DisplayId, Empty};
+
+        let window = cx.add_window(|_, _| Empty);
+        let notified = Rc::new(Cell::new(0));
+        let _subscription = window
+            .update(cx, |_, window, _| {
+                let notified = notified.clone();
+                window.observe_window_display(move |_, _| notified.set(notified.get() + 1))
+            })
+            .unwrap();
+        let platform = cx.test_platform.clone();
+        platform.connect_display(DisplayId(2), None);
+        let test_window = platform.expect_window(window.into());
+        cx.update(|_| test_window.simulate_move_to_display(DisplayId(2)));
+        assert_eq!(notified.get(), 0);
+        cx.run_until_parked();
+        assert_eq!(notified.get(), 1);
+    }
+
+    #[gpui::test]
+    fn window_changes_during_an_update_are_delivered_after_it(cx: &mut TestAppContext) {
+        use crate::{Bounds, Empty, TestWindow, WindowInsets, WindowVisibility, point, px, size};
+
+        let window = cx.add_window(|_, _| Empty);
+        let test_window = cx.platform().expect_window(window.into());
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _subscriptions = window
+            .update(cx, |_, window, cx| {
+                let record = |event: &'static str| {
+                    let events = events.clone();
+                    move || events.borrow_mut().push(event)
+                };
+                let (bounds, activation, visibility, button_layout) = (
+                    record("bounds"),
+                    record("activation"),
+                    record("visibility"),
+                    record("button layout"),
+                );
+                [
+                    cx.observe_window_bounds(window, move |_, _, _| bounds()),
+                    cx.observe_window_activation(window, move |_, _, _| activation()),
+                    cx.observe_window_visibility(window, move |_, _, _, _| visibility()),
+                    cx.observe_button_layout_changed(window, move |_, _, _| button_layout()),
+                ]
+            })
+            .unwrap();
+        let resized = size(px(321.), px(234.));
+        let changes: [(fn(&TestWindow), &[&str]); 9] = [
+            (
+                |window| window.simulate_resize(size(px(321.), px(234.))),
+                &["bounds"],
+            ),
+            (
+                |window| window.simulate_move(point(px(12.), px(34.))),
+                &["bounds"],
+            ),
+            (
+                |window| window.simulate_active_status_change(true),
+                &["activation", "bounds"],
+            ),
+            (
+                |window| window.simulate_active_status_change(false),
+                &["activation", "bounds"],
+            ),
+            (
+                |window| window.simulate_visibility_change(WindowVisibility::Hidden),
+                &["visibility"],
+            ),
+            (
+                |window| window.simulate_button_layout_change(),
+                &["button layout"],
+            ),
+            (
+                |window| window.simulate_mouse_enter(point(px(1.), px(2.))),
+                &[],
+            ),
+            (
+                |window| window.simulate_insets_change(WindowInsets::default()),
+                &[],
+            ),
+            (
+                |window| window.simulate_visual_viewport_change(Bounds::default()),
+                &[],
+            ),
+        ];
+        for (index, (change, observed)) in changes.into_iter().enumerate() {
+            test_window.force_frame();
+            cx.run_until_parked();
+            events.take();
+            let dirty = |cx: &mut TestAppContext| {
+                window
+                    .update(cx, |_, window, _| window.invalidator.is_dirty())
+                    .unwrap()
+            };
+            assert!(!dirty(cx), "change {index}");
+
+            cx.update(|_| change(&test_window));
+            assert!(events.borrow().is_empty(), "change {index}");
+            cx.run_until_parked();
+            assert_eq!(events.take(), observed, "change {index}");
+            // Every change needs a redraw except these two, which only notify observers.
+            let only_notifies = matches!(observed, ["visibility"] | ["button layout"]);
+            assert_eq!(dirty(cx), !only_notifies, "change {index}");
+        }
+        window
+            .update(cx, |_, window, _| {
+                assert_eq!(window.viewport_size(), resized);
+                assert!(!window.is_window_active());
+                assert_eq!(window.visibility(), WindowVisibility::Hidden);
+                assert!(window.is_window_hovered());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn menu_actions_during_an_update_are_dispatched_after_it(cx: &mut TestAppContext) {
+        crate::actions!(app_borrow_tests, [MenuAction]);
+
+        let dispatched = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            let dispatched = dispatched.clone();
+            cx.on_action(move |_: &MenuAction, _| dispatched.set(dispatched.get() + 1));
+        });
+        let mut menu_action = cx.test_platform.app_menu_action_callback.take().unwrap();
+
+        cx.update(|_| menu_action(&MenuAction));
+        assert_eq!(dispatched.get(), 0);
+        cx.run_until_parked();
+        assert_eq!(dispatched.get(), 1);
+
+        menu_action(&MenuAction);
+        assert_eq!(dispatched.get(), 2);
+    }
+
+    #[gpui::test]
+    async fn closing_a_window_while_the_app_is_released_does_not_panic(cx: &mut TestAppContext) {
+        use crate::{Empty, WindowOptions};
+
+        let platform = crate::TestPlatform::new(cx.foreground_executor().clone());
+        let app = crate::Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let window = app
+            .update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty)))
+            .await
+            .unwrap();
+        platform.expect_window(window.into()).simulate_close();
+        drop(app);
+        cx.run_until_parked();
+    }
 }

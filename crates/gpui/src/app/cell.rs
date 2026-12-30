@@ -1,10 +1,12 @@
 use crate::App;
+use gpui_util::ResultExt as _;
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     fmt,
     mem::DropGuard,
     panic::Location,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use super::AppResources;
@@ -14,6 +16,8 @@ pub(crate) struct AppCell {
     app: RefCell<App>,
     pub(super) resources: AppResources,
     borrow_origin: Cell<Option<BorrowOrigin>>,
+    /// Updates requested while the app was borrowed, oldest first.
+    deferred_updates: RefCell<VecDeque<Box<dyn FnOnce(&mut App)>>>,
 }
 
 type BorrowOrigin = (&'static Location<'static>, &'static str);
@@ -68,6 +72,7 @@ impl AppCell {
             resources: app.resources.clone(),
             app: RefCell::new(app),
             borrow_origin: Cell::new(None),
+            deferred_updates: RefCell::default(),
         }
     }
 
@@ -113,14 +118,67 @@ impl AppCell {
         self.try_with_mut(App::shutdown).is_ok()
     }
 
+    /// Runs `update` right away if the app is available. While the app is
+    /// borrowed, runs it from the foreground executor instead. Updates run in the
+    /// order they were requested, and are dropped once the app is quitting.
+    pub(crate) fn update_or_defer(self: &Rc<Self>, update: impl FnOnce(&mut App) + 'static) {
+        self.deferred_updates
+            .borrow_mut()
+            .push_back(Box::new(update));
+        if self.run_deferred_updates().is_err() {
+            let app = Rc::downgrade(self);
+            self.resources
+                .foreground_executor
+                .spawn(async move {
+                    if let Some(app) = app.upgrade() {
+                        app.run_deferred_updates().log_err();
+                    }
+                })
+                .detach();
+        }
+    }
+
+    /// Fails while the app is borrowed, leaving the remaining updates queued.
+    fn run_deferred_updates(&self) -> Result<(), AppAccessError> {
+        while !self.deferred_updates.borrow().is_empty() {
+            let result = self.try_update(|cx| {
+                let update = self.deferred_updates.borrow_mut().pop_front();
+                if let Some(update) = update {
+                    update(cx);
+                }
+            });
+            match result {
+                Ok(()) => {}
+                Err(AppAccessError::Quitting | AppAccessError::Released) => {
+                    // Dropping an update can request another one, so release the queue first.
+                    let skipped = self.deferred_updates.take();
+                    drop(skipped);
+                }
+                Err(error @ AppAccessError::Borrowed { .. }) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns a platform callback that updates the app with [`Self::update_or_defer`].
     pub(crate) fn callback(
         self: &Rc<Self>,
         mut update: impl FnMut(&mut App) + 'static,
     ) -> Box<dyn FnMut()> {
-        let app = Rc::downgrade(self);
-        Box::new(move || {
+        let mut callback = Self::event_callback(Rc::downgrade(self), move |(), cx| update(cx));
+        Box::new(move || callback(()))
+    }
+
+    /// Like [`Self::callback`], for platform callbacks that receive an event.
+    pub(crate) fn event_callback<Event: 'static>(
+        app: Weak<Self>,
+        update: impl FnMut(Event, &mut App) + 'static,
+    ) -> Box<dyn FnMut(Event)> {
+        let update = Rc::new(RefCell::new(update));
+        Box::new(move |event| {
             if let Some(app) = app.upgrade() {
-                app.update(&mut update);
+                let update = update.clone();
+                app.update_or_defer(move |cx| (update.borrow_mut())(event, cx));
             }
         })
     }

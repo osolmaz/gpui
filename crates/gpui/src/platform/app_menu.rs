@@ -306,7 +306,8 @@ pub(crate) fn init_app_menus(platform: &dyn Platform, app: &Rc<AppCell>) {
         let app = Rc::downgrade(app);
         move |action| {
             if let Some(app) = app.upgrade() {
-                app.update(|cx| cx.dispatch_action(action));
+                let action = action.boxed_clone();
+                app.update_or_defer(move |cx| cx.dispatch_action(&*action));
             }
         }
     }));

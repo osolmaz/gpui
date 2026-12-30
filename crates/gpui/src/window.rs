@@ -29,7 +29,7 @@ use crate::profiler;
 use crate::subscription::SingleSubscriberSet;
 use crate::taffy::{LeafMeasurement, TaffyLayoutEngine};
 use crate::{
-    Action, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Asset,
+    Action, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Asset, AsyncApp,
     AsyncWindowContext, AtlasKey, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds,
     BoxShadow, Capslock, ContentMask, Context, Corners, CursorHideMode, CursorStyle, Decorations,
     DevicePixels, DisplayId, Edges, Entity, EntityId, EventEmitter, FileDropEvent, FocusHandle,
@@ -1888,7 +1888,7 @@ impl Window {
                 // Native destruction can re-enter while the app is borrowed.
                 // Schedule both operations without borrowing the app here.
                 cx.spawn(async move |cx| {
-                    cx.update(|cx| {
+                    cx.update_or_defer(move |cx| {
                         // App-driven closure may already have removed the window.
                         if cx.windows.contains_key(window_id) {
                             handle
@@ -2161,51 +2161,32 @@ impl Window {
         }));
         invalidator.set_platform_waker(platform_window.frame_waker());
         platform_window.on_visual_viewport_changed(Box::new({
-            let mut cx = cx.to_async();
+            let cx = cx.to_async();
             move || {
-                handle
-                    .update(&mut cx, |_, window, _| window.refresh())
-                    .with_context(|| {
-                        format!(
-                            "handling visual viewport change for window {:?}",
-                            handle.window_id()
-                        )
-                    })
-                    .log_err();
+                Self::handle_platform_change(handle, &cx, "visual viewport change", |window, _| {
+                    window.refresh();
+                })
             }
         }));
         platform_window.on_insets_changed(Box::new({
-            let mut cx = cx.to_async();
+            let cx = cx.to_async();
             move |_| {
-                handle
-                    .update(&mut cx, |_, window, _| window.refresh())
-                    .with_context(|| {
-                        format!("handling insets change for window {:?}", handle.window_id())
-                    })
-                    .log_err();
+                Self::handle_platform_change(handle, &cx, "insets change", |window, _| {
+                    window.refresh();
+                })
             }
         }));
         platform_window.on_resize(Box::new({
-            let mut cx = cx.to_async();
-            move |_, _| {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .with_context(|| format!("handling resize for window {:?}", handle.window_id()))
-                    .log_err();
-            }
+            let cx = cx.to_async();
+            move |_, _| Self::handle_platform_change(handle, &cx, "resize", Window::bounds_changed)
         }));
         platform_window.on_moved(Box::new({
-            let mut cx = cx.to_async();
-            move || {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .with_context(|| format!("handling move for window {:?}", handle.window_id()))
-                    .log_err();
-            }
+            let cx = cx.to_async();
+            move || Self::handle_platform_change(handle, &cx, "move", Window::bounds_changed)
         }));
         platform_window.on_display_changed(Box::new({
             let cx = cx.to_async();
-            move || cx.update(|cx| Window::display_changed(handle, cx))
+            move || cx.update_or_defer(move |cx| Window::display_changed(handle, cx))
         }));
         platform_window.on_appearance_changed(Box::new({
             let cx = cx.to_async();
@@ -2230,24 +2211,24 @@ impl Window {
             }
         }));
         platform_window.on_button_layout_changed(Box::new({
-            let mut cx = cx.to_async();
+            let cx = cx.to_async();
             move || {
-                handle
-                    .update(&mut cx, |_, window, cx| window.button_layout_changed(cx))
-                    .with_context(|| {
-                        format!(
-                            "handling button layout change for window {:?}",
-                            handle.window_id()
-                        )
-                    })
-                    .log_err();
+                Self::handle_platform_change(
+                    handle,
+                    &cx,
+                    "button layout change",
+                    Window::button_layout_changed,
+                )
             }
         }));
         platform_window.on_active_status_change(Box::new({
-            let mut cx = cx.to_async();
+            let cx = cx.to_async();
             move |active| {
-                handle
-                    .update(&mut cx, |_, window, cx| {
+                Self::handle_platform_change(
+                    handle,
+                    &cx,
+                    "active status change",
+                    move |window, cx| {
                         window.active.set(active);
                         #[cfg(target_os = "macos")]
                         if active && let Some(tabs) = window.platform_window.tabbed_windows() {
@@ -2266,37 +2247,29 @@ impl Window {
 
                         #[cfg(target_os = "macos")]
                         SystemWindowTabController::update_last_active(cx, window.handle.id);
-                    })
-                    .with_context(|| {
-                        format!(
-                            "handling active status change for window {:?}",
-                            handle.window_id()
-                        )
-                    })
-                    .log_err();
+                    },
+                )
             }
         }));
         platform_window.on_visibility_change(Box::new({
-            let mut cx = cx.to_async();
+            let cx = cx.to_async();
             move |_| {
-                handle
-                    .update(&mut cx, |_, window, cx| {
-                        window.refresh_visibility(cx);
-                    })
-                    .with_context(|| {
-                        format!(
-                            "handling visibility change for window {:?}",
-                            handle.window_id()
-                        )
-                    })
-                    .log_err();
+                Self::handle_platform_change(
+                    handle,
+                    &cx,
+                    "visibility change",
+                    Window::refresh_visibility,
+                )
             }
         }));
         platform_window.on_hover_status_change(Box::new({
-            let mut cx = cx.to_async();
+            let cx = cx.to_async();
             move |active| {
-                handle
-                    .update(&mut cx, |_, window, _| {
+                Self::handle_platform_change(
+                    handle,
+                    &cx,
+                    "hover status change",
+                    move |window, _| {
                         window.hovered.set(active);
                         // A mouse move doesn't always follow when the pointer
                         // enters. Leaving is handled by `MouseExited`.
@@ -2306,14 +2279,8 @@ impl Window {
                                 .move_to(window.platform_window.mouse_position());
                         }
                         window.refresh();
-                    })
-                    .with_context(|| {
-                        format!(
-                            "handling hover status change for window {:?}",
-                            handle.window_id()
-                        )
-                    })
-                    .log_err();
+                    },
+                )
             }
         }));
         platform_window.on_input({
@@ -2494,6 +2461,26 @@ impl Window {
                 initial_window_title,
             ),
         })
+    }
+
+    /// Updates the window for a change the platform reports, or once the app is
+    /// no longer borrowed.
+    ///
+    /// Callbacks that return an answer to the platform can't use this, and
+    /// neither can [`PlatformWindow::on_native_view_focused`], whose caller
+    /// expects the focus to have moved when it returns.
+    fn handle_platform_change(
+        handle: AnyWindowHandle,
+        cx: &AsyncApp,
+        change: &'static str,
+        update: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        cx.update_or_defer(move |cx| {
+            handle
+                .update(cx, |_, window, cx| update(window, cx))
+                .with_context(|| format!("handling {change} for window {:?}", handle.window_id()))
+                .log_err();
+        });
     }
 
     #[cfg(target_os = "macos")]
