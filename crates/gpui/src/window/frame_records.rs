@@ -2,11 +2,11 @@
 //!
 //! Each cached view, each deferred draw, and the window root owns a [`FrameRecord`]
 //! stored in a [`SlotMap`]. Hot per-view lanes (`hitboxes`, `mouse_listeners`,
-//! `paint_operations`, `dispatch_nodes`, `element_states`, `layout_scopes`) live directly
-//! on [`FrameRecord`]; rare lanes (`tooltip_requests`, `deferred_draws`, `input_handlers`,
-//! `cursor_styles`, `tab_stops`, `painted_images`, `window_control_hitboxes`,
-//! `native_view_hitboxes`, `debug_bounds`) live in [`SparseSecondaryMap`]s so empty views
-//! pay zero bytes and absent lanes skip in O(1).
+//! `painted_hovers`, `paint_operations`, `dispatch_nodes`, `element_states`,
+//! `layout_scopes`) live directly on [`FrameRecord`]; rare lanes (`tooltip_requests`,
+//! `deferred_draws`, `input_handlers`, `cursor_styles`, `tab_stops`, `painted_images`,
+//! `window_control_hitboxes`, `native_view_hitboxes`, `debug_bounds`) live in
+//! [`SparseSecondaryMap`]s so empty views pay zero bytes and absent lanes skip in O(1).
 
 use super::{
     AnyMouseListener, CursorStyleRequest, Hitbox, HitboxId, ImageTileKey, PlatformInputHandler,
@@ -16,8 +16,9 @@ use super::{
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 use crate::{Bounds, Pixels};
 use crate::{
-    MonochromeSprite, NativeViewId, Scene, SharedString, WindowControlArea,
+    EntityId, MonochromeSprite, NativeViewId, Scene, SharedString, WindowControlArea,
     element::PathHash,
+    elements::GroupHitbox,
     key_dispatch::DispatchNodeId,
     scene::{OpenLayer, PaintOperation, Primitive, SpriteAnimation},
 };
@@ -115,11 +116,19 @@ pub(crate) struct OuterGroupBinding {
     was_hovered: bool,
 }
 
+/// Whether an element was painted with a hover or group hover style applied.
+pub(crate) struct PaintedHover {
+    pub(crate) hitbox: GroupHitbox,
+    pub(crate) hovered: bool,
+    pub(crate) view: EntityId,
+}
+
 /// Hot per-subtree frame output owned by a cached view, deferred draw, or window root.
 #[derive(Default)]
 pub(crate) struct FrameRecord {
     pub(crate) hitboxes: Vec<Hitbox>,
     pub(crate) mouse_listeners: Vec<AnyMouseListener>,
+    pub(crate) painted_hovers: Vec<PaintedHover>,
     /// Primitives, layers, and [`PaintOperation::Child`] markers in exact paint order.
     pub(crate) paint_operations: Vec<PaintOperation<FrameRecordId>>,
     pub(crate) dispatch_nodes: Vec<DispatchNodeId>,
@@ -511,6 +520,7 @@ impl FrameRecords {
         record.painted = false;
         record.has_outer_groups = false;
         record.mouse_listeners.clear();
+        record.painted_hovers.clear();
         record.paint_operations.clear();
         freed
             .cleared_paint_dispatch_nodes
@@ -530,6 +540,7 @@ impl FrameRecords {
         }
         record.hitboxes.clear();
         record.mouse_listeners.clear();
+        record.painted_hovers.clear();
         record.paint_operations.clear();
         record.dispatch_nodes.clear();
         record.element_states.clear();
@@ -726,6 +737,19 @@ impl FrameRecords {
         let after = self.records[self.current].paint_children.len() as u32;
         Self::sparse_entry(&mut self.input_handlers, self.current)
             .push((after, CheckoutSlot::Present(handler)));
+    }
+
+    #[inline]
+    pub(crate) fn push_painted_hover(&mut self, painted: PaintedHover) {
+        self.records[self.current].painted_hovers.push(painted);
+    }
+
+    /// The hover styles in the rendered frame. Call this between frames, when no records of an
+    /// earlier frame are left.
+    pub(crate) fn painted_hovers(&self) -> impl Iterator<Item = &PaintedHover> {
+        self.records
+            .values()
+            .flat_map(|record| &record.painted_hovers)
     }
 
     pub(crate) fn push_cursor_style(&mut self, request: CursorStyleRequest) {

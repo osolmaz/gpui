@@ -48,6 +48,7 @@ use crate::{
     app::Effect,
     arena::Arena,
     element::PathHash,
+    elements::GroupHitbox,
     key_dispatch::{DispatchNodeId, DispatchTree, Replay},
     point,
     prelude::*,
@@ -100,7 +101,7 @@ use uuid::Uuid;
 use focus::AnyWindowFocusListener;
 use frame_records::{
     CheckoutSlot, DeferredDrawId, ElementStateId, FrameRecordId, FrameRecords,
-    FrameRecordsCheckpoint, FreedRecords,
+    FrameRecordsCheckpoint, FreedRecords, PaintedHover,
 };
 use image_atlas::{ImageTileKey, MAX_INACTIVE_IMAGE_ATLAS_BYTES, WindowImageAtlasCache};
 use native_view::NativeViewState;
@@ -4030,6 +4031,7 @@ impl Window {
         if self.focus != focus_before_listeners {
             self.refresh();
         }
+        self.redraw_stale_hover_styles(cx);
         self.needs_present.set(true);
 
         #[cfg(feature = "profiler")]
@@ -6817,6 +6819,47 @@ impl Window {
         });
     }
 
+    /// Whether to apply a hover style that depends on `hitbox`. During paint, remembers the answer
+    /// so that [`Self::redraw_stale_hover_styles`] can tell when it changes.
+    pub(crate) fn resolve_hover_style(&mut self, hitbox: GroupHitbox) -> bool {
+        let hovered = self.applies_hover_style(&hitbox);
+        if self.invalidator.is_paint() {
+            let view = self.current_view();
+            self.rendered_frame
+                .records
+                .push_painted_hover(PaintedHover {
+                    hitbox,
+                    hovered,
+                    view,
+                });
+        }
+        hovered
+    }
+
+    fn applies_hover_style(&self, hitbox: &GroupHitbox) -> bool {
+        !self.last_input_was_touch() && hitbox.is_hovered(self)
+    }
+
+    /// Redraws the views whose hover styles no longer match what is under the pointer. Mouse move
+    /// listeners can't do this alone: scroll events also move the pointer, and a frame can move
+    /// or cover elements while the pointer rests.
+    fn redraw_stale_hover_styles(&self, cx: &mut App) {
+        // Hover styles don't apply during a drag, and ending it redraws the window.
+        if cx.has_active_drag() {
+            return;
+        }
+        let stale_views = self
+            .rendered_frame
+            .records
+            .painted_hovers()
+            .filter(|painted| self.applies_hover_style(&painted.hitbox) != painted.hovered)
+            .map(|painted| painted.view)
+            .collect::<FxHashSet<_>>();
+        for view in stale_views {
+            cx.notify(view);
+        }
+    }
+
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
         self.mouse_hit_test = self.pointer_hit_test();
 
@@ -6827,6 +6870,8 @@ impl Window {
             // When inspector is picking, all other mouse handling is skipped.
             return;
         }
+
+        self.redraw_stale_hover_styles(cx);
 
         let root = self.rendered_frame.records.root();
 
@@ -13381,6 +13426,105 @@ mod tests {
             cx.update(|window, _| window.rendered_frame.scene.quads[0].background),
             crate::blue().into()
         );
+    }
+
+    /// Hover styles must follow the pointer when what is under it changes without a mouse move,
+    /// even in cached views that nothing else redraws.
+    #[gpui::test]
+    fn hover_styles_follow_the_pointer_without_mouse_moves(cx: &mut TestAppContext) {
+        #[derive(Clone, Copy, Debug)]
+        enum HoverStyle {
+            Element,
+            Group,
+        }
+
+        for (cached, hover_style) in [
+            (true, HoverStyle::Element),
+            (true, HoverStyle::Group),
+            (false, HoverStyle::Element),
+            (false, HoverStyle::Group),
+        ] {
+            let case = format!("cached: {cached}, {hover_style:?}");
+            let covered = Rc::new(Cell::new(false));
+            let left = Rc::new(Cell::new(0.));
+            let renders = Rc::new(Cell::new(0));
+            let (root, ref mut cx) = cx.add_window_view({
+                let (covered, left, renders) = (covered.clone(), left.clone(), renders.clone());
+                move |_, cx| {
+                    let leaf = fn_view(cx, move |_, _| {
+                        renders.set(renders.get() + 1);
+                        let fill = div().size_full().bg(crate::blue());
+                        match hover_style {
+                            HoverStyle::Element => fill.hover(|style| style.bg(crate::red())),
+                            HoverStyle::Group => div()
+                                .size_full()
+                                .group("leaf")
+                                .child(fill.group_hover("leaf", |style| style.bg(crate::red()))),
+                        }
+                        .into_any_element()
+                    });
+                    FnView(Box::new(move |_, _| {
+                        let leaf = if cached {
+                            cached_box(&leaf, 20.)
+                        } else {
+                            div().size(px(20.)).child(leaf.clone()).into_any_element()
+                        };
+                        div()
+                            .size_full()
+                            .child(div().absolute().top_0().left(px(left.get())).child(leaf))
+                            .when(covered.get(), |root| {
+                                root.child(div().absolute().top_0().left_0().size_full().occlude())
+                            })
+                            .into_any_element()
+                    }))
+                }
+            });
+            let settle = |cx: &mut crate::VisualTestContext| {
+                for _ in 0..3 {
+                    cx.run_frame();
+                }
+                cx.update(|window, _| {
+                    assert!(!window.invalidator.is_dirty(), "{case}: keeps redrawing");
+                    window.rendered_frame.scene.quads[0].background == crate::red().into()
+                })
+            };
+
+            cx.simulate_mouse_move(point(px(200.), px(200.)), None, crate::Modifiers::none());
+            assert!(!settle(cx), "{case}: pointer elsewhere");
+            cx.simulate_event(crate::ScrollEvent {
+                position: point(px(10.), px(10.)),
+                delta: crate::ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                ..Default::default()
+            });
+            assert!(settle(cx), "{case}: scrolled over the view");
+
+            covered.set(true);
+            root.update(cx, |_, cx| cx.notify());
+            assert!(!settle(cx), "{case}: covered");
+            covered.set(false);
+            root.update(cx, |_, cx| cx.notify());
+            assert!(settle(cx), "{case}: uncovered");
+
+            left.set(100.);
+            root.update(cx, |_, cx| cx.notify());
+            assert!(!settle(cx), "{case}: moved from under the pointer");
+            left.set(0.);
+            root.update(cx, |_, cx| cx.notify());
+            assert!(settle(cx), "{case}: moved back");
+            cx.simulate_mouse_move(point(px(200.), px(200.)), None, crate::Modifiers::none());
+            assert!(!settle(cx), "{case}: pointer moved away");
+
+            let renders_before = renders.get();
+            root.update(cx, |_, cx| cx.notify());
+            settle(cx);
+            if cached {
+                assert_eq!(
+                    renders.get(),
+                    renders_before,
+                    "{case}: reused when unchanged"
+                );
+            }
+        }
     }
 
     #[gpui::test]

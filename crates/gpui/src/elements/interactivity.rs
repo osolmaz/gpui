@@ -3246,7 +3246,7 @@ impl Interactivity {
                 let is_group_hovered = if let Some(group_hitbox_id) =
                     GroupHitboxes::get(&group_hover.group, window, cx)
                 {
-                    !window.last_input_was_touch() && group_hitbox_id.is_hovered(window)
+                    window.resolve_hover_style(group_hitbox_id)
                 } else if let Some(element_state) = element_state {
                     // Layout runs before there is a hitbox, so it has to ignore hover after a key
                     // press here, as `HitboxId::is_hovered` does for paint.
@@ -3268,7 +3268,7 @@ impl Interactivity {
 
             if let Some(hover_style) = self.hover_style.as_ref() {
                 let is_hovered = if let Some(hitbox) = hitbox {
-                    !window.last_input_was_touch() && hitbox.is_hovered(window)
+                    window.resolve_hover_style(GroupHitbox::Static(hitbox.id))
                 } else if let Some(element_state) = element_state {
                     !window.last_input_was_touch()
                         && !window.last_input_was_keyboard()
@@ -3474,13 +3474,13 @@ pub struct ElementHoverState {
 }
 
 #[derive(Clone)]
-enum GroupHitbox {
+pub(crate) enum GroupHitbox {
     Static(HitboxId),
     Dynamic(Rc<Cell<HitboxId>>),
 }
 
 impl GroupHitbox {
-    fn is_hovered(&self, window: &Window) -> bool {
+    pub(crate) fn is_hovered(&self, window: &Window) -> bool {
         match self {
             Self::Static(id) => id.is_hovered(window),
             Self::Dynamic(cell) => cell.get().is_hovered(window),
