@@ -221,11 +221,23 @@ pub fn img(source: impl Into<ImageSource>) -> Img {
 impl Img {
     /// A list of all format extensions currently supported by this img element
     pub fn extensions() -> &'static [&'static str] {
-        // This is the list in [image::ImageFormat::from_extension] + `svg`
-        &[
-            "avif", "jpg", "jpeg", "png", "gif", "webp", "tif", "tiff", "tga", "dds", "bmp", "ico",
-            "hdr", "exr", "pbm", "pam", "ppm", "pgm", "ff", "farbfeld", "qoi", "svg",
-        ]
+        cfg_select! {
+            // The web build decodes only the formats that `ImageFormat` names, and `svg`.
+            target_family = "wasm" => {
+                &[
+                    "jpg", "jpeg", "png", "gif", "webp", "tif", "tiff", "bmp", "ico", "pbm",
+                    "pam", "ppm", "pgm", "svg",
+                ]
+            }
+            // This is the list in [image::ImageFormat::from_extension] + `svg`
+            _ => {
+                &[
+                    "avif", "jpg", "jpeg", "png", "gif", "webp", "tif", "tiff", "tga", "dds",
+                    "bmp", "ico", "hdr", "exr", "pbm", "pam", "ppm", "pgm", "ff", "farbfeld",
+                    "qoi", "svg",
+                ]
+            }
+        }
     }
 
     /// Sets the image cache for the current node.

@@ -76,10 +76,8 @@ gpui_shared_string.workspace = true
 http_client.workspace = true
 icu_properties.workspace = true
 icu_segmenter.workspace = true
-image.workspace = true
 inventory.workspace = true
 itertools.workspace = true
-jiff.workspace = true
 log.workspace = true
 num_cpus = "1.13"
 parking = "2.0.0"
@@ -131,6 +129,8 @@ async-channel.workspace = true
 async-channel = { workspace = true, features = ["std"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+image.workspace = true
+jiff.workspace = true
 pollster.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", target_os = "ios"))'.dependencies]
@@ -143,7 +143,14 @@ subsecond = { version = "=0.7.10", optional = true }
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { version = "0.3.4", features = ["wasm_js"] }
 uuid = { workspace = true, features = ["js"] }
-jiff = { workspace = true, features = ["js"] }
+# The web build decodes only the formats that `ImageFormat` names. The other formats that the
+# workspace turns on (OpenEXR, HDR, DDS, TGA, QOI and farbfeld) and the decoders' threads, which
+# the web does not have, stay out of the module.
+image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp"] }
+# No bundled time zone database: the web build takes the local time from the browser's offset
+# at that moment, so the database, about 200 KB, stays out of the module.
+jiff = { version = "1", default-features = false, features = ["std", "js"] }
+js-sys.workspace = true
 
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]

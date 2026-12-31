@@ -81,7 +81,7 @@ impl A11yDebug {
         self.last_active_descendant = active_descendant;
         self.frame_number += 1;
         self.last_frame = Some(CapturedFrame {
-            rendered_at: jiff::ZonedDateTime::now()
+            rendered_at: local_now()
                 .strftime("%Y-%m-%dT%H:%M:%S%.3f%:z")
                 .to_string(),
             frame_number: self.frame_number,
@@ -314,6 +314,26 @@ fn node_to_json(
     map.insert("aria".into(), serde_json::Value::Object(aria));
 
     serde_json::Value::Object(map)
+}
+
+/// The time now in the local time zone.
+///
+/// The web build bundles no time zone database, so there the zone is the fixed offset from UTC
+/// that the browser gives for this moment, which shows the same local time and offset.
+fn local_now() -> jiff::ZonedDateTime {
+    cfg_select! {
+        target_family = "wasm" => {
+            let now = jiff::Timestamp::now();
+            // `getTimezoneOffset` is UTC minus local time, in minutes.
+            let minutes = js_sys::Date::new_0().get_timezone_offset();
+            let offset = jiff::tz::Offset::from_seconds((-minutes * 60.0) as i32)
+                .unwrap_or(jiff::tz::Offset::UTC);
+            now.to_zoned_datetime(jiff::tz::TimeZone::fixed(offset))
+        }
+        _ => {
+            jiff::ZonedDateTime::now()
+        }
+    }
 }
 
 /// Maps a 0-based index to a short id in the sequence `a, b, ..., z, aa, ab,

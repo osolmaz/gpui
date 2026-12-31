@@ -2126,6 +2126,7 @@ dependencies = [
  "inventory",
  "itertools 0.14.0",
  "jiff",
+ "js-sys",
  "libc",
  "log",
  "lyon_extra",
