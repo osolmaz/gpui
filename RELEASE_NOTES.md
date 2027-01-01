@@ -39,7 +39,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Breaking changes
 
-- gpui: `CursorStyle` has a new variant, `Custom`. A `match` on it without a `_` arm has to handle the variant. Serializing a style that holds it returns an error.
+- gpui: `CursorStyle` has two new variants, `Move` and `Custom`. A `match` on it without a `_` arm has to handle them. Serializing a style that holds `Custom` returns an error.
 - gpui: On the web, a raster picture (PNG, JPEG, GIF or WebP) inside an SVG file is no longer drawn. The decoders were about 150 KB of the web module. Show such a picture with `img()` itself.
 - gpui: Font families `.ZedSans`, `.ZedMono`, `Zed Plex Sans` and `Zed Plex Mono` no longer stand for IBM Plex Sans and Lilex; `font_name_with_fallbacks` now maps only `.SystemUIFont`. Request `IBM Plex Sans` or `Lilex` by name instead, after adding them with `add_fonts` if they aren't installed. GPUI's fallback fonts still try Lilex and IBM Plex Sans first. ([#386](https://github.com/zed-industries/gpui/pull/386))
 - gpui: On the web, images load only in the formats that `ImageFormat` names (PNG, JPEG, WebP, GIF, BMP, TIFF, ICO and PNM) and SVG, and `Img::extensions` lists only those. OpenEXR, HDR, DDS, TGA, QOI and farbfeld images fail to load there; their decoders and the decoders' thread pool were most of the `image` code in the web module. An application that shows them on the web can turn the formats on in its own `image` dependency.
@@ -52,6 +52,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
+- gpui: Add `CursorStyle::Move`, a four-way arrow that says an item can be moved.
 - gpui: Add `CursorStyle::Custom`, which shows a cursor that the application draws itself. A `CustomCursor` is a `static` with the source of an SVG, its size and its hotspot. macOS, Windows, X11, Wayland and the web draw it at the scale factor of the display.
 - gpui: `gpui::queue` and its `PriorityQueueSender` and `PriorityQueueReceiver` re-exports are available on every target. They were limited to Windows, Linux, FreeBSD and the web unless the `test-support` or `bench-support` feature was on. ([#398](https://github.com/zed-industries/gpui/pull/398))
 - gpui: Add `MissingGlyph::for_text_indices`, which turns the text indices of glyphs that exhausted font fallback into one report per grapheme cluster, for platform text systems that implement `set_missing_glyph_sink`. ([#385](https://github.com/zed-industries/gpui/pull/385))
@@ -63,6 +64,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Changed
 
+- gpui: `cursor_move()` sets `CursorStyle::Move`, as its name and documentation say. It set `ClosedHand` before; call `cursor_grabbing()` to keep that.
 - gpui: Update `resvg` and `usvg` from 0.49 to 0.50.
 - gpui_renderer_wgpu: Hold one copy of the shader source instead of four, which makes the binary about 180 KB smaller. The source of a variant is joined when its pipelines are created.
 - gpui: The web build no longer bundles a time zone database, which was about 200 KB of the module. The accessibility tree dump stamps each frame with the browser's local offset at that moment, which gives the same local time.

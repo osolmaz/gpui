@@ -1387,6 +1387,7 @@ pub(super) fn cursor_style_to_icon_names(style: CursorStyle) -> &'static [&'stat
         CursorStyle::DragLink => &["alias"],
         CursorStyle::DragCopy => &["copy"],
         CursorStyle::ContextualMenu => &["context-menu"],
+        CursorStyle::Move => &["move", "size_all"],
         // No theme has it. The X11 and Wayland clients draw it.
         CursorStyle::Custom(_) => &[],
     }
