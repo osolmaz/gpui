@@ -1,8 +1,9 @@
 use crate::{
     BoolExt, MacDisplay, NSRange, NSStringExt, TISCopyCurrentKeyboardInputSource,
-    TISGetInputSourceProperty, WindowFrameSource, events::platform_input_from_native,
-    kTISPropertyInputSourceIsASCIICapable, kTISPropertyInputSourceType, kTISTypeKeyboardInputMode,
-    main_thread_marker, ns_string, renderer,
+    TISGetInputSourceProperty, WindowFrameSource, custom_cursor::load_custom_cursor,
+    events::platform_input_from_native, kTISPropertyInputSourceIsASCIICapable,
+    kTISPropertyInputSourceType, kTISTypeKeyboardInputMode, main_thread_marker, ns_string,
+    renderer,
 };
 use anyhow::Result;
 use block2::RcBlock;
@@ -2876,6 +2877,11 @@ pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
             CursorStyle::DragLink => msg_send![class!(NSCursor), dragLinkCursor],
             CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
             CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],
+            CursorStyle::Custom(cursor) => match load_custom_cursor(cursor) {
+                // `load_custom_cursor` keeps the cursor alive.
+                Some(cursor) => Retained::as_ptr(&cursor).cast::<AnyObject>().cast_mut(),
+                None => msg_send![class!(NSCursor), arrowCursor],
+            },
         }
     }
 }

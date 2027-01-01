@@ -55,16 +55,16 @@ use crate::linux::{
     is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
     log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context, open_uri_internal,
     platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES},
-    reveal_path_internal,
+    rasterize_custom_cursor, reveal_path_internal,
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
 };
 use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
 
 use gpui::{
-    AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
-    Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay,
-    PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
-    RequestFrameOptions, ScrollDelta, Size, TouchPhase, WindowButtonLayout, WindowParams,
+    AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, CustomCursor, FileDropEvent,
+    FrameRequestSource, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels,
+    PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow,
+    Point, RequestFrameOptions, ScrollDelta, Size, TouchPhase, WindowButtonLayout, WindowParams,
     WindowVisibility, point, px,
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, GpuContext};
@@ -2087,6 +2087,16 @@ impl X11ClientState {
         }
 
         let result = 'outer: {
+            if let CursorStyle::Custom(cursor) = style {
+                // The scale factor stays the same as long as the client lives, so the cache
+                // doesn't need it in its key.
+                break 'outer create_custom_cursor(
+                    &self.xcb_connection,
+                    self.x_root_index,
+                    cursor,
+                    self.scale_factor,
+                );
+            }
             let mut errors = String::new();
             let cursor_icon_names = cursor_style_to_icon_names(style);
             for cursor_icon_name in cursor_icon_names {
@@ -2585,6 +2595,70 @@ fn make_scroll_wheel_event(
         touch_phase: TouchPhase::default(),
         source: gpui::ScrollSource::Pointer,
     }
+}
+
+fn create_custom_cursor(
+    connection: &XCBConnection,
+    screen_index: usize,
+    cursor: &CustomCursor,
+    scale_factor: f32,
+) -> anyhow::Result<xproto::Cursor> {
+    let bitmap = rasterize_custom_cursor(cursor, scale_factor)?;
+    let width = u16::try_from(bitmap.size.width.0)?;
+    let height = u16::try_from(bitmap.size.height.0)?;
+    let format = render::query_pict_formats(connection)?
+        .reply()?
+        .formats
+        .into_iter()
+        .find(|format| {
+            format.type_ == render::PictType::DIRECT
+                && format.depth == 32
+                && format.direct.alpha_shift == 24
+                && format.direct.red_shift == 16
+                && format.direct.green_shift == 8
+                && format.direct.blue_shift == 0
+        })
+        .context("X11: no ARGB32 picture format for a cursor")?;
+
+    let root = connection.setup().roots[screen_index].root;
+    let pixmap = connection.generate_id()?;
+    connection.create_pixmap(32, pixmap, root, width, height)?;
+    let gc = connection.generate_id()?;
+    connection.create_gc(gc, pixmap, &xproto::CreateGCAux::new())?;
+    connection.put_image(
+        xproto::ImageFormat::Z_PIXMAP,
+        pixmap,
+        gc,
+        width,
+        height,
+        0,
+        0,
+        0,
+        32,
+        &bitmap.rgba,
+    )?;
+    connection.free_gc(gc)?;
+
+    let picture = connection.generate_id()?;
+    render::create_picture(
+        connection,
+        picture,
+        pixmap,
+        format.id,
+        &render::CreatePictureAux::new(),
+    )?;
+    let cursor = connection.generate_id()?;
+    let created = render::create_cursor(
+        connection,
+        cursor,
+        picture,
+        bitmap.hotspot.x.0 as u16,
+        bitmap.hotspot.y.0 as u16,
+    )?;
+    render::free_picture(connection, picture)?;
+    connection.free_pixmap(pixmap)?;
+    created.check()?;
+    Ok(cursor)
 }
 
 fn create_invisible_cursor(

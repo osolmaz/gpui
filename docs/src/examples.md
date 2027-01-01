@@ -58,6 +58,7 @@ cargo run --example uniform_list
 - `paths_bench`: measure path rendering.
 - `gradient`: compare gradients in different color spaces.
 - `pattern`: fill a background with a repeating pattern.
+- `cursors`: point at a tile to see each `CursorStyle` and a `CustomCursor`.
 - `opacity`: change how much content shows through an element.
 - `shadow`: compare box shadows on elements.
 - `image`: load and size local and remote images.

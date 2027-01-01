@@ -30,10 +30,11 @@ use crate::linux::{
 };
 use gpui::{
     Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
-    ForegroundExecutor, GraphicalEnvironment, Keymap, Menu, MenuItem, OwnedMenu, PathPromptOptions,
-    Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, PowerMode, Result, RunnableVariant, Task, ThermalState, WindowAppearance,
-    WindowButtonLayout, WindowParams, WindowingModes, WindowingRequest,
+    CustomCursor, CustomCursorBitmap, ForegroundExecutor, GraphicalEnvironment, Keymap, Menu,
+    MenuItem, OwnedMenu, PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout,
+    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, PowerMode, Result, RunnableVariant,
+    Task, ThermalState, WindowAppearance, WindowButtonLayout, WindowParams, WindowingModes,
+    WindowingRequest,
 };
 #[cfg(any(feature = "wayland", feature = "x11"))]
 use gpui::{Pixels, Point, px};
@@ -1386,7 +1387,23 @@ pub(super) fn cursor_style_to_icon_names(style: CursorStyle) -> &'static [&'stat
         CursorStyle::DragLink => &["alias"],
         CursorStyle::DragCopy => &["copy"],
         CursorStyle::ContextualMenu => &["context-menu"],
+        // No theme has it. The X11 and Wayland clients draw it.
+        CursorStyle::Custom(_) => &[],
     }
+}
+
+/// Draws `cursor` with its bytes in the order BGRA, as X11 and Wayland take them. The alpha is
+/// premultiplied.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) fn rasterize_custom_cursor(
+    cursor: &CustomCursor,
+    scale_factor: f32,
+) -> anyhow::Result<CustomCursorBitmap> {
+    let mut bitmap = cursor.rasterize(scale_factor)?;
+    for pixel in bitmap.rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Ok(bitmap)
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
