@@ -1079,7 +1079,7 @@ impl Platform for MacPlatform {
             (!window.is_null()).then(|| unsafe { msg_send![window, windowNumber] })
         };
         // AppKit's cursor for this app, mapped back to the style GPUI would
-        // have set it from. `None` when it is not one GPUI sets.
+        // have set it from. `None` when it is not one GPUI sets, or a custom cursor.
         let current_cursor = Retained::as_ptr(&NSCursor::currentCursor()).cast::<AnyObject>();
         let current_cursor_style = CursorStyle::iter().find(|style| {
             // SAFETY: The platform is only used on the main thread.

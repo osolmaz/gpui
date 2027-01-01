@@ -1,4 +1,5 @@
 mod app_menu;
+mod custom_cursor;
 mod keyboard;
 mod keystroke;
 mod platform_info;
@@ -66,6 +67,7 @@ use strum::EnumIter;
 use uuid::Uuid;
 
 pub use app_menu::*;
+pub use custom_cursor::{CustomCursor, CustomCursorBitmap};
 pub use keyboard::*;
 pub use keystroke::*;
 
@@ -3238,6 +3240,13 @@ pub enum CursorStyle {
     /// A cursor indicating that the operation will result in a context menu
     /// corresponds to the CSS cursor value `context-menu`
     ContextualMenu,
+
+    /// A cursor that the application draws itself.
+    ///
+    /// It can't be serialized, and `CursorStyle::iter` leaves it out.
+    #[serde(skip)]
+    #[strum(disabled)]
+    Custom(&'static CustomCursor),
 }
 
 /// A clipboard item that should be copied to the clipboard

@@ -89,9 +89,9 @@ use super::{
 
 use crate::linux::{
     DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES,
-    capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
-    keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
-    open_uri_internal, read_fd_with_timeout, reveal_path_internal,
+    capslock_from_xkb, get_xkb_compose_state, is_within_click_distance, keystroke_from_xkb,
+    keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context, open_uri_internal,
+    read_fd_with_timeout, reveal_path_internal,
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
         cursor::Cursor,
@@ -851,8 +851,10 @@ impl WaylandClientState {
             return;
         };
         let serial = self.serial_tracker.get(SerialKind::MouseEnter);
-        if let Some(cursor_shape_device) = &self.cursor_shape_device {
-            cursor_shape_device.set_shape(serial.as_raw(), to_shape(style));
+        if let (Some(cursor_shape_device), Some(shape)) =
+            (&self.cursor_shape_device, to_shape(style))
+        {
+            cursor_shape_device.set_shape(serial.as_raw(), shape);
             return;
         }
         let Some(focused_window) = self.mouse_focused_window.clone() else {
@@ -870,12 +872,8 @@ impl WaylandClientState {
             return;
         };
         let scale = focused_window.primary_output_scale();
-        self.cursor.set_icon(
-            &wl_pointer,
-            serial.as_raw(),
-            cursor_style_to_icon_names(style),
-            scale,
-        );
+        self.cursor
+            .set_style(&wl_pointer, serial.as_raw(), style, scale);
     }
 }
 
@@ -1373,21 +1371,20 @@ impl WaylandConnection {
         }
 
         let serial = state.serial_tracker.get(SerialKind::MouseEnter);
-        if let Some(cursor_shape_device) = &state.cursor_shape_device {
-            cursor_shape_device.set_shape(serial.as_raw(), to_shape(style));
+        if let (Some(cursor_shape_device), Some(shape)) =
+            (&state.cursor_shape_device, to_shape(style))
+        {
+            cursor_shape_device.set_shape(serial.as_raw(), shape);
         } else if let Some(focused_window) = &state.mouse_focused_window {
-            // cursor-shape-v1 isn't supported, set the cursor using a surface.
+            // cursor-shape-v1 isn't supported or has no such shape, set the cursor using a surface.
             let wl_pointer = state
                 .wl_pointer
                 .clone()
                 .expect("window is focused by pointer");
             let scale = focused_window.primary_output_scale();
-            state.cursor.set_icon(
-                &wl_pointer,
-                serial.as_raw(),
-                cursor_style_to_icon_names(style),
-                scale,
-            );
+            state
+                .cursor
+                .set_style(&wl_pointer, serial.as_raw(), style, scale);
         }
     }
 
@@ -2413,16 +2410,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     state.enter_token = None;
                     state.restore_cursor_after_hide();
                     if let Some(style) = state.cursor_style {
-                        if let Some(cursor_shape_device) = &state.cursor_shape_device {
-                            cursor_shape_device.set_shape(serial, to_shape(style));
+                        if let (Some(cursor_shape_device), Some(shape)) =
+                            (&state.cursor_shape_device, to_shape(style))
+                        {
+                            cursor_shape_device.set_shape(serial, shape);
                         } else {
                             let scale = window.primary_output_scale();
-                            state.cursor.set_icon(
-                                wl_pointer,
-                                serial,
-                                cursor_style_to_icon_names(style),
-                                scale,
-                            );
+                            state.cursor.set_style(wl_pointer, serial, style, scale);
                         }
                     }
                     let modifiers = state.modifiers;
@@ -2472,9 +2466,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                             let serial = state.serial_tracker.get(SerialKind::MouseEnter);
                             state.cursor_style = Some(default_style);
 
-                            if let Some(cursor_shape_device) = &state.cursor_shape_device {
-                                cursor_shape_device
-                                    .set_shape(serial.as_raw(), to_shape(default_style));
+                            if let (Some(cursor_shape_device), Some(shape)) =
+                                (&state.cursor_shape_device, to_shape(default_style))
+                            {
+                                cursor_shape_device.set_shape(serial.as_raw(), shape);
                             } else {
                                 // cursor-shape-v1 isn't supported, set the cursor using a surface.
                                 let wl_pointer = state
@@ -2482,10 +2477,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                                     .clone()
                                     .expect("window is focused by pointer");
                                 let scale = window.primary_output_scale();
-                                state.cursor.set_icon(
+                                state.cursor.set_style(
                                     &wl_pointer,
                                     serial.as_raw(),
-                                    cursor_style_to_icon_names(default_style),
+                                    default_style,
                                     scale,
                                 );
                             }

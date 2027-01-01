@@ -1,4 +1,5 @@
 use crate::CanvasFontFallback;
+use crate::cursor::CssCursor;
 use crate::dispatcher::WebDispatcher;
 use crate::display::WebDisplay;
 use crate::events::EventListenerHandle;
@@ -43,7 +44,7 @@ pub struct WebPlatform {
     prepared_window: Rc<RefCell<Option<PreparedWebWindow>>>,
     window_lifecycle: Rc<Cell<WebWindowLifecycle>>,
     cursor_visible: Rc<Cell<bool>>,
-    last_cursor_css: Rc<Cell<&'static str>>,
+    last_cursor: Rc<RefCell<CssCursor>>,
     gestures: Rc<WebGestures>,
     _cursor_restore_listeners: Vec<EventListenerHandle>,
 }
@@ -183,12 +184,9 @@ impl WebPlatform {
             Rc::new(WebDisplay::new(browser_window.clone()));
 
         let cursor_visible = Rc::new(Cell::new(true));
-        let last_cursor_css = Rc::new(Cell::new("default"));
-        let cursor_restore_listeners = cursor_restore_listeners(
-            &browser_window,
-            cursor_visible.clone(),
-            last_cursor_css.clone(),
-        );
+        let last_cursor = Rc::new(RefCell::new(CssCursor::new(CursorStyle::Arrow)));
+        let cursor_restore_listeners =
+            cursor_restore_listeners(&browser_window, cursor_visible.clone(), last_cursor.clone());
         let gestures = Rc::new(WebGestures::from_user_agent(
             &browser_window.navigator().user_agent().unwrap_or_default(),
         ));
@@ -207,7 +205,7 @@ impl WebPlatform {
             prepared_window: Rc::new(RefCell::new(None)),
             window_lifecycle: Rc::new(Cell::new(WebWindowLifecycle::Available)),
             cursor_visible,
-            last_cursor_css,
+            last_cursor,
             gestures,
             _cursor_restore_listeners: cursor_restore_listeners,
         }
@@ -574,11 +572,10 @@ impl Platform for WebPlatform {
     }
 
     fn set_cursor_style(&self, style: CursorStyle) {
-        let css_cursor = css_cursor(style);
-
-        self.last_cursor_css.set(css_cursor);
+        let mut last_cursor = self.last_cursor.borrow_mut();
+        last_cursor.set(style);
         if self.cursor_visible.get() {
-            set_body_cursor(&self.browser_window, css_cursor);
+            set_body_cursor(&self.browser_window, last_cursor.value());
         }
     }
 
@@ -771,7 +768,7 @@ fn log_clipboard_entry_error(mime_type: &str, error: &JsValue) {
 fn cursor_restore_listeners(
     browser_window: &web_sys::Window,
     cursor_visible: Rc<Cell<bool>>,
-    last_cursor_css: Rc<Cell<&'static str>>,
+    last_cursor: Rc<RefCell<CssCursor>>,
 ) -> Vec<EventListenerHandle> {
     let mut handles = Vec::new();
     let Some(document) = browser_window.document() else {
@@ -781,13 +778,13 @@ fn cursor_restore_listeners(
     let mut add_listener = |target: &web_sys::EventTarget, event_name: &'static str| {
         let browser_window = browser_window.clone();
         let cursor_visible = cursor_visible.clone();
-        let last_cursor_css = last_cursor_css.clone();
+        let last_cursor = last_cursor.clone();
         handles.push(EventListenerHandle::add(
             target,
             event_name,
             move |_event: JsValue| {
                 if !cursor_visible.replace(true) {
-                    set_body_cursor(&browser_window, last_cursor_css.get());
+                    set_body_cursor(&browser_window, last_cursor.borrow().value());
                 }
             },
         ));

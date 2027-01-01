@@ -18,6 +18,7 @@ use windows::{
     core::BOOL,
 };
 
+use crate::custom_cursor::load_custom_cursor;
 use crate::*;
 use gpui::*;
 
@@ -122,7 +123,16 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
         CursorStyle::ResizeUpLeftDownRight => (&SIZENWSE, IDC_SIZENWSE),
         CursorStyle::ResizeUpRightDownLeft => (&SIZENESW, IDC_SIZENESW),
         CursorStyle::OperationNotAllowed => (&NO, IDC_NO),
-        _ => (&ARROW, IDC_ARROW),
+        CursorStyle::Custom(cursor) => match load_custom_cursor(cursor) {
+            Some(cursor) => return Some(cursor),
+            None => (&ARROW, IDC_ARROW),
+        },
+        // Windows has no system cursor for the styles after `Arrow`.
+        CursorStyle::Arrow
+        | CursorStyle::ClosedHand
+        | CursorStyle::OpenHand
+        | CursorStyle::DragCopy
+        | CursorStyle::ContextualMenu => (&ARROW, IDC_ARROW),
     };
     Some(
         *(*lock.get_or_init(|| {

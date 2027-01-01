@@ -100,6 +100,7 @@ clipboard.
 ## Layout and styling
 
 - `grid_layout` demonstrates CSS-grid-style layout.
+- `cursors` shows every `CursorStyle` and a `CustomCursor`: point at a tile to see its cursor.
 - `opacity` demonstrates opacity styling.
 - `pattern` shows patterned backgrounds.
 - `shadow` demonstrates box shadows.
