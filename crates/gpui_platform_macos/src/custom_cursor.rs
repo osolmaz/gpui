@@ -1,11 +1,23 @@
 use std::{cell::RefCell, ptr};
 
 use anyhow::{Context as _, Result};
-use gpui::CustomCursor;
+use gpui::{CustomCursor, point, size};
 use gpui_util::{ResultExt, collections::FxHashMap};
 use objc2::{AnyThread, rc::Retained};
 use objc2_app_kit::{NSBitmapImageRep, NSCursor, NSDeviceRGBColorSpace, NSImage};
 use objc2_foundation::{NSInteger, NSPoint, NSSize};
+
+/// The cursor for `CursorStyle::Move`, black with a white outline.
+pub(crate) static MOVE: CustomCursor = CustomCursor {
+    name: "move",
+    svg: "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'>\
+          <path stroke='#fff' stroke-width='2' stroke-linejoin='round' \
+          d='M12 4l3 3h-2v4h4V9l3 3-3 3v-2h-4v4h2l-3 3-3-3h2v-4H7v2l-3-3 3-3v2h4V7H9z'/>\
+          <path d='M12 4l3 3h-2v4h4V9l3 3-3 3v-2h-4v4h2l-3 3-3-3h2v-4H7v2l-3-3 3-3v2h4V7H9z'/>\
+          </svg>",
+    size: size(24, 24),
+    hotspot: point(12, 12),
+};
 
 /// Returns the native cursor of `cursor`, or `None` when it can't be made.
 ///

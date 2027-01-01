@@ -52,6 +52,7 @@ fn css_cursor(style: CursorStyle) -> Cow<'static, str> {
         CursorStyle::DragLink => "alias",
         CursorStyle::DragCopy => "copy",
         CursorStyle::ContextualMenu => "context-menu",
+        CursorStyle::Move => "move",
         CursorStyle::Custom(cursor) => return Cow::Owned(css_custom_cursor(cursor)),
     })
 }

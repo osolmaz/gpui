@@ -3241,6 +3241,10 @@ pub enum CursorStyle {
     /// corresponds to the CSS cursor value `context-menu`
     ContextualMenu,
 
+    /// A four-way arrow indicating that the item can be moved
+    /// corresponds to the CSS cursor value `move`
+    Move,
+
     /// A cursor that the application draws itself.
     ///
     /// It can't be serialized, and `CursorStyle::iter` leaves it out.
