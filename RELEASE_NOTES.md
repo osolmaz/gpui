@@ -75,6 +75,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Fixed
 
+- gpui_platform_web: `CursorStyle::ResizeUpLeftDownRight` and `ResizeUpRightDownLeft` show the diagonal that they name, as on the other platforms. The web had the two swapped, so `cursor_nwse_resize()` and `cursor_nesw_resize()` showed each other's cursor.
 - gpui_platform_apple: The macOS headless renderer returns an error for images wider or taller than 16384 pixels instead of aborting the process, as on Windows and Linux. ([#414](https://github.com/zed-industries/gpui/pull/414))
 - gpui_platform_apple: Draw only the glyphs a color font colors as emoji on macOS and iOS, as on Windows. A font with any `COLR`, `CBDT` or `sbix` glyphs had every glyph drawn as emoji, so its plain glyphs ignored the text color. ([#386](https://github.com/zed-industries/gpui/pull/386))
 - gpui_renderer_wgpu: Draw only the glyphs a color font colors as emoji on Linux and the web, as on Windows. A font with any `COLR`, `CBDT` or `sbix` glyphs had every glyph drawn as emoji, so its plain glyphs ignored the text color. ([#386](https://github.com/zed-industries/gpui/pull/386))
