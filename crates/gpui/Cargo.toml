@@ -129,6 +129,8 @@ async-channel.workspace = true
 async-channel = { workspace = true, features = ["std"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+# The web build leaves out the decoders of pictures inside SVG files.
+resvg = { workspace = true, features = ["raster-images"] }
 image.workspace = true
 jiff.workspace = true
 pollster.workspace = true

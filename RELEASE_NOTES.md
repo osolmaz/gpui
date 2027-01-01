@@ -39,6 +39,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Breaking changes
 
+- gpui: On the web, a raster picture (PNG, JPEG, GIF or WebP) inside an SVG file is no longer drawn. The decoders were about 150 KB of the web module. Show such a picture with `img()` itself.
 - gpui: Font families `.ZedSans`, `.ZedMono`, `Zed Plex Sans` and `Zed Plex Mono` no longer stand for IBM Plex Sans and Lilex; `font_name_with_fallbacks` now maps only `.SystemUIFont`. Request `IBM Plex Sans` or `Lilex` by name instead, after adding them with `add_fonts` if they aren't installed. GPUI's fallback fonts still try Lilex and IBM Plex Sans first. ([#386](https://github.com/zed-industries/gpui/pull/386))
 - gpui: On the web, images load only in the formats that `ImageFormat` names (PNG, JPEG, WebP, GIF, BMP, TIFF, ICO and PNM) and SVG, and `Img::extensions` lists only those. OpenEXR, HDR, DDS, TGA, QOI and farbfeld images fail to load there; their decoders and the decoders' thread pool were most of the `image` code in the web module. An application that shows them on the web can turn the formats on in its own `image` dependency.
 - gpui: Remove screen capture. The `screen-capture` feature of `gpui`, `gpui_platform`, `gpui_platform_macos`, `gpui_platform_windows` and `gpui_platform_linux` is gone, along with `App::screen_capture_sources`, `App::is_screen_capture_supported`, `ScreenCaptureSource`, `ScreenCaptureStream`, `ScreenCaptureFrame`, `SourceMetadata`, `TestScreenCaptureSource`, `TestScreenCaptureStream` and `TestAppContext::set_screen_capture_sources`. Nothing else in GPUI depended on it. Applications that share screens should capture with ScreenCaptureKit on macOS and a capture library such as `scap` or `windows-capture` elsewhere; [zed-industries/zed#68151](https://github.com/zed-industries/zed/pull/68151) moves GPUI's implementation into Zed as an example. `gpui::surface()` still draws a `CVPixelBuffer` on macOS. ([#401](https://github.com/zed-industries/gpui/pull/401))
@@ -60,6 +61,8 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Changed
 
+- gpui: Update `resvg` and `usvg` from 0.49 to 0.50.
+- gpui_renderer_wgpu: Hold one copy of the shader source instead of four, which makes the binary about 180 KB smaller. The source of a variant is joined when its pipelines are created.
 - gpui: The web build no longer bundles a time zone database, which was about 200 KB of the module. The accessibility tree dump stamps each frame with the browser's local offset at that moment, which gives the same local time.
 - gpui: Fail to load images that would decode to more than 512 MiB, or to more than 128 MiB per animation frame, instead of allocating memory for them. ([#291](https://github.com/zed-industries/gpui/pull/291))
 - gpui_platform_apple: Debug builds that compile `test-support` no longer turn off `framebufferOnly` on window layers, so they present windows the same way release builds do. `Window::render_to_image` renders offscreen and never needed it. ([#354](https://github.com/zed-industries/gpui/pull/354))
